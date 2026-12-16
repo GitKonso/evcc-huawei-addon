@@ -33,7 +33,7 @@ index 9e3cde3..0cd87d5 100644
 +// Workaround for Huawei chargers, see https://github.com/evcc-io/evcc/issues/34321
 +func (c *OCPP) restartTransaction() {
 +	idTag := c.conn.RemoteIdTag()
-+	if idTag == "" || !c.enabled || c.profileCurrent <= 0 || !c.conn.NeedsAuthentication() {
++	if idTag == "" || c.profileCurrent <= 0 || !c.conn.NeedsAuthentication() {
 +		return
 +	}
 +
