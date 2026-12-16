@@ -1,0 +1,65 @@
+---
+name: evcc (Huawei OCPP Patch)
+version: "0.1.0"
+slug: evcc_huawei
+description: "evcc master mit Huawei OCPP RemoteStart-Retry-Patch (evcc #34321)"
+url: https://github.com/gitkonso/evcc-huawei-addon
+stage: experimental
+
+boot: auto
+startup: application
+init: false
+watchdog: http://[HOST]:[PORT:7070]
+
+panel_icon: mdi:ev-station
+panel_admin: false
+ingress: true
+ingress_port: 7070
+webui: http://[HOST]:[PORT:7070]/
+
+host_network: true
+uart: true
+homeassistant_api: true
+
+arch:
+  - aarch64
+  - amd64
+
+map:
+  - type: addon_config
+    read_only: false
+  - type: homeassistant_config
+    read_only: false
+
+ports:
+  4712/tcp: 4712
+  5200/tcp: 5200
+  5201/tcp: 5201
+  5353/udp: 5353
+  7050/tcp: 7050
+  7090/udp: 7090
+  8887/tcp: 8887
+  8899/udp: 8899
+  9522/udp: 9522
+
+ports_description:
+  4712/tcp: "EEBUS"
+  5200/tcp: "Modbus Proxy"
+  5201/tcp: "Modbus Proxy (multi port)"
+  5353/udp: "Multicast DNS (mDNS)"
+  7050/tcp: "Optimizer API"
+  7090/udp: "Keba"
+  8887/tcp: "OCPP web socket"
+  8899/udp: "Modbus UDP"
+  9522/udp: "SMA Speedwire Multicast"
+
+# Multi-Arch-Manifest aus dem GitHub-Workflow (Owner muss kleingeschrieben sein!)
+image: ghcr.io/dein_github_user/evcc-huawei
+
+options:
+  sqlite_file: /data/evcc.db
+  config_file: /config/evcc.yaml
+
+schema:
+  sqlite_file: str
+  config_file: str?

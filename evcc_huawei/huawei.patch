@@ -1,0 +1,71 @@
+diff --git a/charger/ocpp.go b/charger/ocpp.go
+index 9e3cde3..0cd87d5 100644
+--- a/charger/ocpp.go
++++ b/charger/ocpp.go
+@@ -57,6 +57,8 @@ type OCPP struct {
+ 	profileCurrent      float64
+ 	profileBoots        int // connector boot count when the profile was sent
+ 	transactionID       int
++
++	remoteStarted time.Time // Huawei: last RemoteStartTransaction re-issued by restartTransaction
+ }
+ 
+ const defaultIdTag = "evcc" // RemoteStartTransaction only
+@@ -253,6 +255,12 @@ func (c *OCPP) Status() (api.ChargeStatus, error) {
+ 		}
+ 	}
+ 
++	// Huawei: the charger ends the transaction on a 0 W profile instead of suspending
++	// and stays in Preparing, so no further StatusNotification triggers a new start
++	if status == core.ChargePointStatusPreparing {
++		c.restartTransaction()
++	}
++
+ 	switch status {
+ 	case
+ 		core.ChargePointStatusAvailable,   // "Available"
+@@ -272,6 +280,26 @@ func (c *OCPP) Status() (api.ChargeStatus, error) {
+ 	}
+ }
+ 
++// restartTransaction re-issues RemoteStartTransaction (throttled to once per minute) if the
++// connector waits for authorization although charging is enabled with a profile > 0 A.
++// Workaround for Huawei chargers, see https://github.com/evcc-io/evcc/issues/34321
++func (c *OCPP) restartTransaction() {
++	idTag := c.conn.RemoteIdTag()
++	if idTag == "" || !c.enabled || c.profileCurrent <= 0 || !c.conn.NeedsAuthentication() {
++		return
++	}
++
++	if time.Since(c.remoteStarted) < time.Minute {
++		return
++	}
++	c.remoteStarted = time.Now()
++
++	c.log.DEBUG.Printf("restarting transaction")
++	if err := c.conn.RemoteStartTransactionRequest(idTag); err != nil {
++		c.log.WARN.Printf("restart transaction: %v", err)
++	}
++}
++
+ var _ api.StatusReasoner = (*OCPP)(nil)
+ 
+ func (c *OCPP) StatusReason() (api.Reason, error) {
+diff --git a/charger/ocpp/connector_core.go b/charger/ocpp/connector_core.go
+index a39e184..b3e926e 100644
+--- a/charger/ocpp/connector_core.go
++++ b/charger/ocpp/connector_core.go
+@@ -104,6 +104,13 @@ func (conn *Connector) OnStatusNotification(request *core.StatusNotificationRequ
+ 	return new(core.StatusNotificationConfirmation), nil
+ }
+ 
++// RemoteIdTag returns the idTag used for RemoteStartTransaction, empty if remote start is disabled
++func (conn *Connector) RemoteIdTag() string {
++	conn.mu.Lock()
++	defer conn.mu.Unlock()
++	return conn.remoteIdTag
++}
++
+ func getSampleKey(s types.SampledValue) types.Measurand {
+ 	if s.Phase != "" {
+ 		return s.Measurand + types.Measurand("."+string(s.Phase))
