@@ -54,7 +54,7 @@ ports_description:
   9522/udp: "SMA Speedwire Multicast"
 
 # Multi-Arch-Manifest aus dem GitHub-Workflow (Owner muss kleingeschrieben sein!)
-image: ghcr.io/dein_github_user/evcc-huawei
+image: ghcr.io/gitkonso/evcc-huawei
 
 options:
   sqlite_file: /data/evcc.db
