@@ -98,5 +98,6 @@ WORKDIR /app
 
 EXPOSE 4712/tcp 5353/udp 7070/tcp 7090/udp 8887/tcp 8899/udp 9522/udp
 
-ENTRYPOINT [ "/app/entrypoint.sh" ]
+COPY --chmod=755 run.sh /app/run.sh
+ENTRYPOINT [ "/app/run.sh" ]
 CMD [ "evcc" ]
