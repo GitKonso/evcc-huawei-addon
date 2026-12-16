@@ -10,14 +10,25 @@ on:
   pull_request:
     branches:
       - main
+  schedule:
+    - cron: "17 2 * * *" # taeglich: neuen evcc-master pruefen
   workflow_dispatch:
-
+    inputs:
+      force:
+        description: "Neue Version auch ohne neuen evcc-Commit bauen"
+        type: boolean
+        default: false
 env:
   ADDON_DIR: evcc_huawei
   IMAGE_NAME: evcc-huawei
   ARCHITECTURES: '["amd64", "aarch64"]'
   EVCC_REPO: https://github.com/evcc-io/evcc.git
   EVCC_BRANCH: master
+  COMMIT_FILE: evcc_huawei/EVCC_COMMIT
+
+concurrency:
+  group: builder
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -27,6 +38,8 @@ jobs:
     name: Initialize build
     runs-on: ubuntu-latest
     outputs:
+      build: ${{ steps.info.outputs.build }}
+      release: ${{ steps.info.outputs.release }}
       matrix: ${{ steps.matrix.outputs.matrix }}
       version: ${{ steps.info.outputs.version }}
       registry_prefix: ${{ steps.info.outputs.registry_prefix }}
@@ -39,24 +52,36 @@ jobs:
 
       - name: Collect build information
         id: info
+        env:
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
 
-          # Add-on-Version aus config.yaml (= Image-Tag, den Home Assistant lädt)
           version=$(yq -r '.version' "${ADDON_DIR}/config.yaml")
-
-          # GHCR verlangt Kleinbuchstaben
           owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
-
-          # aktueller master-Commit von evcc (invalidiert den Build-Cache)
           commit=$(git ls-remote "${EVCC_REPO}" "refs/heads/${EVCC_BRANCH}" | cut -f1)
+          last=$(cat "${COMMIT_FILE}" 2>/dev/null || true)
 
-          # Toolchain-Images aus dem upstream-Dockerfile übernehmen
+          build=true
+          release=false
+          # Zeitplan/manuell: nur bauen, wenn evcc-master neu ist, dann neue Version
+          if [[ "${EVENT}" == "schedule" || "${EVENT}" == "workflow_dispatch" ]]; then
+            if [[ "${commit}" == "${last}" && "${FORCE}" != "true" ]]; then
+              echo "evcc master unveraendert (${commit}), nichts zu tun"
+              build=false
+            else
+              version="0.2.$(date -u +%Y%m%d%H%M)"
+              release=true
+            fi
+          fi
           upstream=$(curl -fsSL "https://raw.githubusercontent.com/evcc-io/evcc/${commit}/Dockerfile")
           go_image=$(grep -oE 'golang:[^ ]+' <<< "${upstream}" | head -n1)
           ui_image=$(grep -oE 'ghcr\.io/voidzero-dev/vite-plus:[^ ]+' <<< "${upstream}" | head -n1)
 
           {
+            echo "build=${build}"
+            echo "release=${release}"
             echo "version=${version}"
             echo "registry_prefix=ghcr.io/${owner}"
             echo "evcc_commit=${commit}"
@@ -75,6 +100,7 @@ jobs:
   build:
     name: Build ${{ matrix.arch }} image
     needs: init
+    if: needs.init.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -111,11 +137,10 @@ jobs:
           container-registry-password: ${{ secrets.GITHUB_TOKEN }}
           push: ${{ github.event_name != 'pull_request' }}
           cosign: ${{ github.event_name != 'pull_request' }}
-
   manifest:
     name: Publish multi-arch manifest
     needs: [init, build]
-    if: github.event_name != 'pull_request'
+    if: needs.init.outputs.build == 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -131,3 +156,30 @@ jobs:
             ${{ needs.init.outputs.version }}
             latest
           container-registry-password: ${{ secrets.GITHUB_TOKEN }}
+
+  release:
+    name: Publish new add-on version
+    needs: [init, manifest]
+    if: needs.init.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Version in config.yaml committen
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v6
+
+      - name: Bump version
+        env:
+          VERSION: ${{ needs.init.outputs.version }}
+          COMMIT: ${{ needs.init.outputs.evcc_commit }}
+        run: |
+          set -euo pipefail
+          # erst jetzt, nachdem die Images veroeffentlicht sind, sieht Home Assistant die neue Version
+          sed -i -E "s/^version: .*/version: \"${VERSION}\"/" "${ADDON_DIR}/config.yaml"
+          echo "${COMMIT}" > "${COMMIT_FILE}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${ADDON_DIR}/config.yaml" "${COMMIT_FILE}"
+          git commit -m "evcc master ${COMMIT::7} -> ${VERSION}"
+          git pull --rebase
+          git push
