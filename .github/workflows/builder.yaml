@@ -1,0 +1,133 @@
+name: Build evcc Huawei add-on
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "evcc_huawei/**"
+      - ".github/workflows/builder.yaml"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  ADDON_DIR: evcc_huawei
+  IMAGE_NAME: evcc-huawei
+  ARCHITECTURES: '["amd64", "aarch64"]'
+  EVCC_REPO: https://github.com/evcc-io/evcc.git
+  EVCC_BRANCH: master
+
+permissions:
+  contents: read
+
+jobs:
+  init:
+    name: Initialize build
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      version: ${{ steps.info.outputs.version }}
+      registry_prefix: ${{ steps.info.outputs.registry_prefix }}
+      evcc_commit: ${{ steps.info.outputs.evcc_commit }}
+      go_image: ${{ steps.info.outputs.go_image }}
+      ui_image: ${{ steps.info.outputs.ui_image }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v6
+
+      - name: Collect build information
+        id: info
+        run: |
+          set -euo pipefail
+
+          # Add-on-Version aus config.yaml (= Image-Tag, den Home Assistant lädt)
+          version=$(yq -r '.version' "${ADDON_DIR}/config.yaml")
+
+          # GHCR verlangt Kleinbuchstaben
+          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+
+          # aktueller master-Commit von evcc (invalidiert den Build-Cache)
+          commit=$(git ls-remote "${EVCC_REPO}" "refs/heads/${EVCC_BRANCH}" | cut -f1)
+
+          # Toolchain-Images aus dem upstream-Dockerfile übernehmen
+          upstream=$(curl -fsSL "https://raw.githubusercontent.com/evcc-io/evcc/${commit}/Dockerfile")
+          go_image=$(grep -oE 'golang:[^ ]+' <<< "${upstream}" | head -n1)
+          ui_image=$(grep -oE 'ghcr\.io/voidzero-dev/vite-plus:[^ ]+' <<< "${upstream}" | head -n1)
+
+          {
+            echo "version=${version}"
+            echo "registry_prefix=ghcr.io/${owner}"
+            echo "evcc_commit=${commit}"
+            echo "go_image=${go_image}"
+            echo "ui_image=${ui_image}"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Get build matrix
+        id: matrix
+        uses: home-assistant/builder/actions/prepare-multi-arch-matrix@2026.09.0
+        with:
+          architectures: ${{ env.ARCHITECTURES }}
+          image-name: ${{ env.IMAGE_NAME }}
+          registry-prefix: ${{ steps.info.outputs.registry_prefix }}
+
+  build:
+    name: Build ${{ matrix.arch }} image
+    needs: init
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write # Cosign-Signatur
+      packages: write # Push nach GHCR
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.init.outputs.matrix) }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v6
+
+      - name: Build image
+        uses: home-assistant/builder/actions/build-image@2026.09.0
+        with:
+          arch: ${{ matrix.arch }}
+          context: ${{ env.ADDON_DIR }}
+          image: ${{ matrix.image }}
+          image-tags: |
+            ${{ needs.init.outputs.version }}
+            latest
+          version: ${{ needs.init.outputs.version }}
+          build-args: |
+            EVCC_REPO=${{ env.EVCC_REPO }}
+            EVCC_REF=${{ env.EVCC_BRANCH }}
+            EVCC_COMMIT=${{ needs.init.outputs.evcc_commit }}
+            GO_IMAGE=${{ needs.init.outputs.go_image }}
+            UI_IMAGE=${{ needs.init.outputs.ui_image }}
+          labels: |
+            io.hass.type=addon
+            io.hass.name=evcc (Huawei OCPP Patch)
+            io.hass.url=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.init.outputs.evcc_commit }}
+          container-registry-password: ${{ secrets.GITHUB_TOKEN }}
+          push: ${{ github.event_name != 'pull_request' }}
+          cosign: ${{ github.event_name != 'pull_request' }}
+
+  manifest:
+    name: Publish multi-arch manifest
+    needs: [init, build]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      packages: write
+    steps:
+      - name: Publish multi-arch manifest
+        uses: home-assistant/builder/actions/publish-multi-arch-manifest@2026.09.0
+        with:
+          architectures: ${{ env.ARCHITECTURES }}
+          image-name: ${{ env.IMAGE_NAME }}
+          registry-prefix: ${{ needs.init.outputs.registry_prefix }}
+          image-tags: |
+            ${{ needs.init.outputs.version }}
+            latest
+          container-registry-password: ${{ secrets.GITHUB_TOKEN }}
