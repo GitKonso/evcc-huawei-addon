@@ -1,6 +1,6 @@
 ---
 name: evcc (Huawei OCPP Patch)
-version: "0.321.0.2"
+version: "0.321.1"
 slug: evcc_huawei
 description: "evcc master mit Huawei OCPP RemoteStart-Retry-Patch (evcc #34321)"
 url: https://github.com/gitkonso/evcc-huawei-addon
