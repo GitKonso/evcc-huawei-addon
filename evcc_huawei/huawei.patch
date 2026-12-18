@@ -51,6 +51,18 @@ index 9e3cde3..0cd87d5 100644
  var _ api.StatusReasoner = (*OCPP)(nil)
  
  func (c *OCPP) StatusReason() (api.Reason, error) {
+@@ -404,6 +432,11 @@ func (c *OCPP) createChargingProfile(current float64, transactionID int) *types.
+ 			phases = 3
+ 		}
+ 		period = types.NewChargingSchedulePeriod(0, math.Trunc(grid.CurrentToPower(current, phases)))
++		// Huawei test: announce single-phase charging explicitly, otherwise the charger
++		// spreads the power across 3 phases and falls below its minimum current
++		if phases == 1 {
++			period.NumberPhases = &phases
++		}
+ 	} else {
+ 		// OCPP assumes phases == 3 if not set
+ 		if phases != 0 {
 diff --git a/charger/ocpp/connector_core.go b/charger/ocpp/connector_core.go
 index a39e184..b3e926e 100644
 --- a/charger/ocpp/connector_core.go
